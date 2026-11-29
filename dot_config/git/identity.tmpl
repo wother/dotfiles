@@ -1,0 +1,8 @@
+{{- if ne .identity "none" -}}
+{{-   if or (regexMatch "[[:cntrl:]]" .git_name) (regexMatch "[[:cntrl:]]" .git_email) -}}
+{{-     fail "Git name/email must not contain control characters or newlines" -}}
+{{-   end -}}
+[user]
+	email = {{ .git_email | replace "\\" "\\\\" | replace "\"" "\\\"" | printf "\"%s\"" }}
+	name = {{ .git_name | replace "\\" "\\\\" | replace "\"" "\\\"" | printf "\"%s\"" }}
+{{ end -}}

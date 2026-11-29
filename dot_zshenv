@@ -1,0 +1,4 @@
+# Managed by chezmoi. Deliberately minimal: .zshenv runs for every zsh
+# invocation, scripts included, so nothing is loaded or printed here.
+# This replaces the plugin-framework bootstrap earlier setups wrote here.
+skip_global_compinit=1

@@ -1,0 +1,18 @@
+# Local runtime state, secrets and caches must never be committed.
+*.local
+*.pyc
+__pycache__/
+.viminfo
+.netrwhist
+*_history
+git-credentials
+git-auth.gitconfig
+.tmp/
+
+# Obsolete scaffolding (untracked; local copies may remain and are ignored by
+# chezmoi too, see .chezmoiignore).
+/tmp.conf
+/dot_vim/dot_netrwhist
+/dot_vim/autoload/.keep
+/dot_vim/backup/.keep
+/dot_vim/plugged/.keep
