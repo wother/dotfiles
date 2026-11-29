@@ -1,0 +1,36 @@
+# Repository metadata, docs and tests are never deployed into HOME.
+README.md
+docs
+tests
+tests/**
+
+# Obsolete scaffolding (untracked; local copies may remain); never deploy.
+tmp.conf
+.vim/.netrwhist
+.vim/autoload/.keep
+.vim/backup
+.vim/plugged
+
+# Local runtime state, histories and per-machine overrides (never managed).
+.local/state
+.bash_history
+.zsh_history
+.zsh_sessions
+.zcompdump*
+.viminfo
+.lesshst
+.gitconfig.local
+.bashrc.local
+.zshrc.local
+.vimrc.local
+.tmux.conf.local
+.config/shell/local.sh
+{{ if not .desktop }}
+# Servers use bash only.
+.zshenv
+.zshrc
+{{ end }}
+{{ if ne .role "server" }}
+# Deployment credential helper is server-only.
+.local
+{{ end }}

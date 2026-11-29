@@ -1,0 +1,44 @@
+# Managed by chezmoi. Shared by bash and zsh. No network, no installs, no tmux.
+# Machine-local additions (agent sockets, version managers, tokens): ~/.config/shell/local.sh
+
+_dotfiles_path_add() {
+    [ -d "$2" ] || return 0
+    case ":$PATH:" in
+        *":$2:"*) return 0 ;;
+    esac
+    if [ "$1" = prepend ]; then PATH="$2:$PATH"; else PATH="$PATH:$2"; fi
+}
+_dotfiles_path_add prepend "$HOME/.local/bin"
+_dotfiles_path_add prepend "$HOME/bin"
+_dotfiles_path_add append /usr/sbin
+_dotfiles_path_add append /sbin
+unset -f _dotfiles_path_add
+export PATH
+
+# Editor: preferred choice first, then whatever is installed.
+for _dotfiles_e in {{ .editor }} vim nano vi; do
+    if command -v "$_dotfiles_e" >/dev/null 2>&1; then
+        export EDITOR="$_dotfiles_e" VISUAL="$_dotfiles_e"
+        break
+    fi
+done
+unset _dotfiles_e
+
+export LESS='-R -i'
+
+if [ -t 0 ]; then
+    GPG_TTY=$(tty 2>/dev/null) && export GPG_TTY
+fi
+
+if ls --color=auto / >/dev/null 2>&1; then alias ls='ls --color=auto'; fi
+alias ll='ls -lh'
+alias la='ls -A'
+alias l='ls -CF'
+alias q='exit'
+alias c='clear'
+alias t='tmux'
+alias ta='tmux new-session -A -s main'
+if ! command -v bat >/dev/null 2>&1 && command -v batcat >/dev/null 2>&1; then alias bat=batcat; fi
+if ! command -v fd >/dev/null 2>&1 && command -v fdfind >/dev/null 2>&1; then alias fd=fdfind; fi
+
+if [ -r "$HOME/.config/shell/local.sh" ]; then . "$HOME/.config/shell/local.sh"; fi

@@ -1,3 +1,14 @@
+# Managed by chezmoi. Commit identity comes from ~/.config/git/identity,
+# which is only rendered for the personal and work presets (servers get none).
+# useConfigOnly stops git from inventing an identity on machines without one;
+# set user.name/email in ~/.gitconfig.local to override (unmanaged).
+# Missing include files are ignored by git. The credential include is last so
+# its per-URL helper reset applies after any helper defined above it.
 [user]
-	email = wother@pm.me
-	name = wother ronin
+	useConfigOnly = true
+[include]
+	path = ~/.config/git/identity
+[include]
+	path = ~/.gitconfig.local
+[include]
+	path = ~/.local/state/dotfiles/git-auth.gitconfig

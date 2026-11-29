@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# dotfiles-git-auth: keep ONE HTTPS repository credential for unattended pulls.
+#
+# Usage: dotfiles-git-auth [--if-missing] <https-repo-url> <http-username>
+#
+# The secret is read from /dev/tty with echo off. It is never taken from argv,
+# environment or stdin, and never printed. It is stored in plaintext (mode 0600)
+# in a private directory outside chezmoi, and Git is told to use it only for
+# that exact URL (credential.<url>.helper/useHttpPath/username in an include
+# file). Inside that URL's section only, an empty helper resets the helper list
+# so a global helper cannot answer first; the global config is never edited
+# and other repositories keep using it.
+# Exit: 0 ok, 1 error, 2 usage, 75 no terminal or cancelled.
+{ set +x +v; } 2>/dev/null   # never trace: inherited xtrace would print the secret
+unset BASH_XTRACEFD
+set -u
+umask 077
+export LC_ALL=C
+
+die() { printf 'dotfiles-git-auth: %s\n' "$*" >&2; exit 1; }
+
+if_missing=0
+if [[ ${1:-} == --if-missing ]]; then if_missing=1; shift; fi
+if [[ $# -ne 2 ]]; then
+    echo "usage: dotfiles-git-auth [--if-missing] <https-repo-url> <http-username>" >&2
+    exit 2
+fi
+url=$1
+user=$2
+
+[[ -n ${HOME:-} && $HOME == /* ]] || die "HOME must be an absolute path"
+state_dir=$HOME/.local/state/dotfiles
+cred_file=$state_dir/git-credentials
+conf_file=$state_dir/git-auth.gitconfig
+[[ $cred_file =~ ^[A-Za-z0-9._/+-]+$ ]] || die "HOME path has characters unsupported in a git helper path"
+
+validate_url() {
+    case $url in
+        *[[:cntrl:]]*|*' '*) die "URL contains whitespace or control characters" ;;
+        *@*) die "URL must not embed credentials (user@ or user:password@)" ;;
+        *\?*|*\#*) die "URL must not contain a query or fragment" ;;
+        http://*) die "plain http is not supported; use https" ;;
+        https://*) ;;
+        *) die "only https:// URLs are supported" ;;
+    esac
+    local label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+    local re="^https://(${label}(\\.${label})*)(:([1-9][0-9]{0,4}))?/([A-Za-z0-9._~+-]+(/[A-Za-z0-9._~+-]+)*)\$"
+    [[ $url =~ $re ]] || die "unsupported or ambiguous URL (lowercase host, optional :port, plain path, no trailing slash)"
+    local rest=${url#https://}
+    local hostport=${rest%%/*} path=${rest#*/} port=
+    [[ $hostport == *:* ]] && port=${hostport##*:}
+    if [[ -n $port ]] && ((port > 65535)); then die "invalid port"; fi
+    case /$path/ in */./*|*/../*) die "path must not contain . or .. segments" ;; esac
+    ((${#url} <= 2000)) || die "URL too long"
+}
+
+validate_user() {
+    [[ $user =~ ^[[:graph:]]{1,128}$ ]] || die "username must be 1-128 printable characters, no spaces"
+    [[ $user != -* ]] || die "username must not start with '-'"
+}
+
+urlencode() {
+    local s=$1 out= c i
+    for ((i = 0; i < ${#s}; i++)); do
+        c=${s:i:1}
+        case $c in
+            [A-Za-z0-9._~-]) out+=$c ;;
+            *) printf -v c '%%%02X' "'$c"; out+=$c ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+already_configured() {
+    [[ -f $conf_file && ! -L $conf_file && -f $cred_file && ! -L $cred_file ]] || return 1
+    [[ $(git config --file "$conf_file" --get "credential.$url.username" 2>/dev/null) == "$user" ]] || return 1
+    # Helper list is: empty value (reset) then our store.
+    [[ $(git config --file "$conf_file" --get-all "credential.$url.helper" 2>/dev/null) == $'\n'"store --file=$cred_file" ]] || return 1
+    [[ $(stat -c %a "$cred_file" 2>/dev/null) == 600 ]] || return 1
+    local line=
+    IFS= read -r line <"$cred_file" || [[ -n $line ]] || return 1
+    local prefix="https://$(urlencode "$user"):" suffix="@${url#https://}"
+    [[ $line == "$prefix"*"$suffix" ]]
+}
+
+TTY_STATE=
+restore_tty() {
+    if [[ -n $TTY_STATE ]]; then stty "$TTY_STATE" </dev/tty 2>/dev/null; TTY_STATE=; fi
+}
+trap restore_tty EXIT
+trap 'restore_tty; exit 75' INT TERM HUP
+
+SECRET=
+read_secret() {
+    ( : </dev/tty ) 2>/dev/null || return 75
+    TTY_STATE=$(stty -g </dev/tty 2>/dev/null) || { TTY_STATE=; return 75; }
+    stty -echo </dev/tty 2>/dev/null || { TTY_STATE=; return 75; }
+    printf 'Token/password for %s at %s (input hidden, empty cancels): ' "$user" "$url" >/dev/tty
+    local rc=0
+    IFS= read -r SECRET </dev/tty || rc=75
+    printf '\n' >/dev/tty
+    restore_tty
+    return $rc
+}
+
+ensure_state_dir() {
+    # Walk HOME/.local, .local/state, .local/state/dotfiles one component at a
+    # time: no symlinks, must be ours, existing parents must not be world-
+    # writable or writable by a foreign group. Group-writable parents whose
+    # group is our own primary group are accepted (see below), which means
+    # members of that group are trusted. Parents are never chmodded; only the
+    # final private dir is.
+    local rel comp dir=$HOME m
+    for comp in .local state dotfiles; do
+        dir=$dir/$comp
+        [[ ! -L $dir ]] || die "$dir is a symlink; refusing"
+        if [[ -e $dir ]]; then
+            [[ -d $dir && -O $dir ]] || die "$dir is not a directory owned by you"
+            if [[ $comp != dotfiles ]]; then
+                m=$(stat -c %a "$dir" 2>/dev/null) || die "cannot stat $dir"
+                (( (8#$m & 8#002) == 0 )) || die "$dir is world-writable; refusing"
+                # Group-writable is normal with user-private groups (umask 002):
+                # accept it only when the group is our own primary group.
+                if (( (8#$m & 8#020) != 0 )) && [[ $(stat -c %g "$dir" 2>/dev/null) != "$(id -g)" ]]; then
+                    die "$dir is writable by a foreign group; refusing"
+                fi
+            fi
+        else
+            mkdir -m 0700 -- "$dir" || die "cannot create $dir"
+        fi
+    done
+    [[ $dir == "$state_dir" ]] || die "internal path mismatch"
+    chmod 0700 -- "$state_dir" || die "cannot chmod $state_dir"
+    local f
+    for f in "$cred_file" "$conf_file"; do
+        [[ ! -L $f ]] || die "$f is a symlink; refusing"
+        [[ ! -e $f || -f $f ]] || die "$f is not a regular file"
+    done
+}
+
+validate_url
+validate_user
+ensure_state_dir
+
+if ((if_missing)) && already_configured; then
+    echo "dotfiles-git-auth: already configured for $url (user $user); run without --if-missing to replace"
+    exit 0
+fi
+
+read_secret
+rc=$?
+if ((rc != 0)); then
+    echo "dotfiles-git-auth: no terminal available; nothing changed" >&2
+    exit 75
+fi
+[[ -n $SECRET ]] || { echo "dotfiles-git-auth: empty input; nothing changed" >&2; exit 75; }
+[[ $SECRET != *[[:cntrl:]]* ]] || die "secret contains control characters (CR/LF/tab...); paste the secret only"
+((${#SECRET} <= 4096)) || die "secret too long"
+
+tmp_cred=$(mktemp "$state_dir/.tmp.XXXXXX") || die "mktemp failed"
+tmp_conf=$(mktemp "$state_dir/.tmp.XXXXXX") || { rm -f -- "$tmp_cred"; die "mktemp failed"; }
+cleanup() { rm -f -- "$tmp_cred" "$tmp_conf"; }
+printf 'https://%s:%s@%s\n' "$(urlencode "$user")" "$(urlencode "$SECRET")" "${url#https://}" >"$tmp_cred" \
+    || { cleanup; die "write failed"; }
+SECRET=
+sect="credential.$url"
+{
+    git config --file "$tmp_conf" "$sect.useHttpPath" true &&
+    git config --file "$tmp_conf" "$sect.username" "$user" &&
+    git config --file "$tmp_conf" "$sect.helper" "" &&
+    git config --file "$tmp_conf" --add "$sect.helper" "store --file=$cred_file"
+} || { cleanup; die "git config failed"; }
+chmod 0600 -- "$tmp_cred" "$tmp_conf" || { cleanup; die "chmod failed"; }
+mv -f -- "$tmp_cred" "$cred_file" || { cleanup; die "cannot write $cred_file"; }
+mv -f -- "$tmp_conf" "$conf_file" || { cleanup; die "cannot write $conf_file"; }
+echo "dotfiles-git-auth: configured $url for user $user (plaintext, mode 0600, $cred_file)"

@@ -1,0 +1,18 @@
+{{- if and (eq .role "server") .server_repo_url .server_repo_user -}}
+#!/usr/bin/env bash
+# Rendered by chezmoi. Only non-secret settings appear here, base64-encoded so
+# no value can alter the script; the helper validates them and reads the
+# secret from /dev/tty at run time (never templated).
+set -u
+url=$(printf '%s' '{{ .server_repo_url | b64enc }}' | base64 -d)
+user=$(printf '%s' '{{ .server_repo_user | b64enc }}' | base64 -d)
+helper="$HOME/.local/bin/dotfiles-git-auth"
+rc=0
+"$helper" --if-missing "$url" "$user" || rc=$?
+case $rc in
+    0) ;;
+    75) echo "git-auth: skipped (no terminal or cancelled). Run later: dotfiles-git-auth <url> <user>" ;;
+    *) echo "git-auth: setup failed (exit $rc); see message above" >&2 ;;
+esac
+exit 0
+{{- end -}}

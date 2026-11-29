@@ -1,0 +1,107 @@
+{{- if .pkg_manage -}}
+#!/usr/bin/env bash
+# Optional package provisioning, Debian/Ubuntu apt only. Rendered by chezmoi.
+# Shows a plan, asks on the local terminal, then sudo asks for the password.
+# Never fails the apply: declined/unsupported/no-terminal all exit 0.
+set -u
+
+groups="{{ if .pkg_favorites }}favorites {{ end }}{{ if .pkg_zsh }}zsh {{ end }}{{ if .pkg_search }}search {{ end }}{{ if .pkg_trouble }}trouble {{ end }}{{ if .pkg_lint }}lint {{ end }}"
+os_release="${DOTFILES_OS_RELEASE:-/etc/os-release}"
+
+say() { printf 'packages: %s\n' "$*"; }
+
+if [ -z "${groups// /}" ]; then
+    say "no package groups selected; nothing to do"
+    exit 0
+fi
+
+distro=""
+if [ -r "$os_release" ]; then
+    distro=$(sed -n 's/^ID=//p' "$os_release" | head -n 1 | tr -d "\"'")
+fi
+case $distro in
+    debian|ubuntu) ;;
+    *)
+        say "provisioning is only supported on Debian/Ubuntu; detected '${distro:-unknown}'."
+        say "skipping. Selected groups: ${groups}. Install equivalents with your package manager."
+        exit 0
+        ;;
+esac
+
+group_packages() {
+    case $1 in
+        favorites) echo "tmux vim nano curl ncdu bat tealdeer" ;;
+        zsh) echo "zsh zsh-autosuggestions zsh-syntax-highlighting fzf" ;;
+        search) echo "ripgrep fd-find fzf jq tree" ;;
+        trouble) echo "htop lsof strace bind9-dnsutils mtr-tiny tcpdump" ;;
+        lint) echo "shellcheck shfmt yamllint" ;;
+    esac
+}
+
+for tool in apt-get apt-cache dpkg-query; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        say "$tool not found; skipping package provisioning"
+        exit 0
+    fi
+done
+
+want=""
+for g in $groups; do want="$want $(group_packages "$g")"; done
+
+to_install=()
+installed=()
+unavailable=()
+for p in $want; do
+    case " ${to_install[*]-} ${installed[*]-} ${unavailable[*]-} " in *" $p "*) continue ;; esac
+    # mtr and mtr-tiny conflict: keep an installed full mtr, never swap it out.
+    if [ "$p" = mtr-tiny ] && [ "$(dpkg-query -W -f='${db:Status-Status}' mtr 2>/dev/null)" = installed ]; then
+        installed+=("mtr")
+        continue
+    fi
+    if [ "$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null)" = installed ]; then
+        installed+=("$p")
+        continue
+    fi
+    cand=$(apt-cache policy "$p" 2>/dev/null | sed -n 's/^ *Candidate: //p')
+    if [ -n "$cand" ] && [ "$cand" != "(none)" ]; then
+        to_install+=("$p")
+    else
+        unavailable+=("$p")
+    fi
+done
+
+[ "${#installed[@]}" -gt 0 ] && say "already installed: ${installed[*]}"
+[ "${#unavailable[@]}" -gt 0 ] && say "unavailable on this release (skipped): ${unavailable[*]}"
+if [ "${#to_install[@]}" -eq 0 ]; then
+    say "nothing to install"
+    exit 0
+fi
+
+sudo_cmd=(sudo)
+[ "$(id -u)" = 0 ] && sudo_cmd=()
+say "plan: ${sudo_cmd[*]} apt-get install -y --no-remove ${to_install[*]}"
+say "(if apt cannot find a package, run 'sudo apt-get update' first)"
+
+if ! ( : </dev/tty ) 2>/dev/null; then
+    say "no terminal available; skipping. Run the command above yourself if wanted."
+    exit 0
+fi
+printf 'packages: install these with sudo? [y/N] ' >/dev/tty
+answer=""
+read -r answer </dev/tty || answer=""
+case $answer in
+    y|Y|yes|YES) ;;
+    *) say "declined; no packages installed"; exit 0 ;;
+esac
+
+if [ "${#sudo_cmd[@]}" -gt 0 ] && ! command -v sudo >/dev/null 2>&1; then
+    say "sudo not found; skipping"
+    exit 0
+fi
+if "${sudo_cmd[@]}" apt-get install -y --no-remove "${to_install[@]}"; then
+    say "done"
+else
+    say "WARNING: apt-get failed (packages needing removal are refused, never auto-resolved); dotfiles still apply. Resolve manually."
+fi
+exit 0
+{{- end -}}

@@ -1,6 +1,6 @@
-filetype on
-filetype plugin on
-filetype indent on
+" Managed by chezmoi. Local overrides: ~/.vimrc.local (unmanaged).
+set nocompatible
+filetype plugin indent on
 syntax on
 set number
 set cursorline
@@ -11,6 +11,31 @@ set wildignore=*.docx,*.jpg,*.png,*.gif,*.pdf,*.pyc,*.exe,*.flv,*.img,*.xlsx
 set incsearch
 set scrolloff=8
 set colorcolumn=80
-set tabstop=4
-set expandtab
+set tabstop=4 shiftwidth=4 softtabstop=4 expandtab
 
+" Filetype-specific indentation (after ftplugins so these win).
+augroup dotfiles_indent
+  autocmd!
+  autocmd FileType yaml,json setlocal tabstop=2 shiftwidth=2 softtabstop=2 expandtab
+  autocmd FileType sh setlocal tabstop=4 shiftwidth=4 softtabstop=4 expandtab
+augroup END
+
+" Native bracketed paste for screen/tmux terminal types, which lack the
+" terminfo capabilities Vim needs (otherwise pasted YAML is re-indented).
+if &term =~# '^\(screen\|tmux\)'
+  try
+    let &t_BE = "\<Esc>[?2004h"
+    let &t_BD = "\<Esc>[?2004l"
+    execute "set t_PS=\<Esc>[200~"
+    execute "set t_PE=\<Esc>[201~"
+  catch
+  endtry
+endif
+
+" Explicit formatting only (YAML, JSON, Bash/POSIX sh). Never on save.
+command! -bar FormatDocument call dotfmt#Format()
+nnoremap <silent> <Leader>f :FormatDocument<CR>
+
+if filereadable(expand('~/.vimrc.local'))
+  source ~/.vimrc.local
+endif
